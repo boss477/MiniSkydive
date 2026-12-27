@@ -575,9 +575,12 @@ class WebSocketStreamingASR:
                 if not isinstance(msg, dict):
                     continue
                 text = clean_asr_transcript(msg.get("final") or msg.get("text") or msg.get("transcript") or msg.get("partial") or "")
-                if not text:
-                    continue
                 is_final = bool(msg.get("is_final") or msg.get("final") or msg.get("type") == "final")
+                # An explicitly empty final retracts the pending partial. A
+                # status message with no transcript is not a retraction.
+                has_transcript = any(isinstance(msg.get(key), str) for key in ("final", "text", "transcript", "partial"))
+                if not text and not (is_final and has_transcript):
+                    continue
                 yield ASREvent(text=text, is_final=is_final, elapsed_ms=(time.perf_counter() - t0) * 1000.0)
             await send_task
         finally:
@@ -598,7 +601,8 @@ class WebSocketStreamingASR:
         last_partial = ""
         async for ev in self.stream_utterance(one_shot(), rate):
             if ev.is_final:
-                finals.append(ev.text)
+                if ev.text:
+                    finals.append(ev.text)
                 last_partial = ""
             else:
                 last_partial = ev.text
