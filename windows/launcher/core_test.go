@@ -295,3 +295,60 @@ func TestReadLogTailTruncationBoundaries(t *testing.T) {
 		})
 	}
 }
+
+func TestLaunchAppRejectsMissingCompanionBeforeSetup(t *testing.T) {
+	for _, tc := range []struct {
+		name  string
+		mkdir bool
+	}{
+		{"missing", false},
+		{"directory instead of script", true},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			root := t.TempDir()
+			companion := filepath.Join(root, "windows", "miniskydive_win.py")
+			if tc.mkdir {
+				if err := os.MkdirAll(companion, 0o755); err != nil {
+					t.Fatal(err)
+				}
+			}
+			err := LaunchApp(root, false, DefaultPort)
+			if err == nil || !strings.Contains(err.Error(), companion) {
+				t.Fatalf("expected missing companion error naming %q, got %v", companion, err)
+			}
+			if _, err := os.Stat(filepath.Join(root, "runs")); !os.IsNotExist(err) {
+				t.Fatalf("runtime setup must not start without companion script; got stat error %v", err)
+			}
+		})
+	}
+}
+
+func TestStartCompanionCleansUpOwnedBackendOnlyOnStartFailure(t *testing.T) {
+	missing := filepath.Join(t.TempDir(), "missing-executable")
+	cleanups := 0
+	cleanup := func() { cleanups++ }
+	if err := startCompanion(exec.Command(missing), cleanup); err == nil || !strings.Contains(err.Error(), "failed to start MiniSkydive Windows companion") {
+		t.Fatalf("expected contextual companion error, got %v", err)
+	}
+	if cleanups != 1 {
+		t.Fatalf("expected one owned-backend cleanup, got %d", cleanups)
+	}
+	if err := startCompanion(exec.Command(missing), nil); err == nil {
+		t.Fatal("expected error even when no owned backend cleanup is registered")
+	}
+	exe, err := os.Executable()
+	if err != nil {
+		t.Fatal(err)
+	}
+	// A synthetic child that exits normally; no actual desktop process.
+	cmd := exec.Command(exe, "-test.run=^$")
+	if err := startCompanion(cmd, cleanup); err != nil {
+		t.Fatal(err)
+	}
+	if err := cmd.Wait(); err != nil {
+		t.Fatal(err)
+	}
+	if cleanups != 1 {
+		t.Fatalf("successful start must not clean up the backend; got %d calls", cleanups)
+	}
+}

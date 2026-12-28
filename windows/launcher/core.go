@@ -334,6 +334,10 @@ func ResolveInstallDir() (string, error) {
 // LaunchApp boots first-time setup if needed, ensures the local brain server is running,
 // and launches the MiniSkydive Windows Floating Bar & Overlay.
 func LaunchApp(rootDir string, phoneMode bool, port int) error {
+	companionPath := filepath.Join(rootDir, "windows", "miniskydive_win.py")
+	if !fileExists(companionPath) {
+		return fmt.Errorf("MiniSkydive Windows companion is missing or not a file: %s (re-extract or reinstall MiniSkydive)", companionPath)
+	}
 	logDir := filepath.Join(rootDir, "runs")
 	_ = os.MkdirAll(logDir, 0o755)
 
@@ -384,6 +388,7 @@ func LaunchApp(rootDir string, phoneMode bool, port int) error {
 	pyEnv := BuildPythonEnv(rootDir)
 	brainLogPath := filepath.Join(logDir, "brain.log")
 	ownsBackend := false
+	var stopOwnedBrain func()
 
 	if !alreadyRunning {
 		if info, statErr := os.Stat(brainLogPath); statErr == nil && info.Size() > 0 {
@@ -412,6 +417,7 @@ func LaunchApp(rootDir string, phoneMode bool, port int) error {
 		procDone := make(chan error, 1)
 		go func() {
 			procDone <- brainCmd.Wait()
+			close(procDone)
 		}()
 
 		if readyErr := WaitForBrainReady(healthURL, DefaultStartupTimeout, 250*time.Millisecond, procDone); readyErr != nil {
@@ -428,6 +434,18 @@ func LaunchApp(rootDir string, phoneMode bool, port int) error {
 			return fmt.Errorf("MiniSkydive local runtime did not become ready on 127.0.0.1:%d (%v; check %s)", activePort, readyErr, brainLogPath)
 		}
 		ownsBackend = true
+		// On desktop startup failure, stop only the backend we launched.
+		// Phone mode intentionally shares its backend with the browser console.
+		if !phoneMode {
+			stopOwnedBrain = func() {
+				select {
+				case <-procDone:
+					// Already exited: do not terminate a stale process ID.
+				default:
+					TerminateProcessTree(brainCmd)
+				}
+			}
+		}
 	}
 
 	if phoneMode {
@@ -446,11 +464,23 @@ func LaunchApp(rootDir string, phoneMode bool, port int) error {
 		clientCmd.Stderr = cf
 	}
 	ConfigureBackgroundProcess(clientCmd)
-	err := clientCmd.Start()
+	err := startCompanion(clientCmd, stopOwnedBrain)
 	if cf != nil {
 		_ = cf.Close()
 	}
 	return err
+}
+
+// startCompanion reports process creation errors, cleaning up an owned desktop
+// backend if the companion could not be started at all.
+func startCompanion(cmd *exec.Cmd, stopOwnedBrain func()) error {
+	if err := cmd.Start(); err != nil {
+		if stopOwnedBrain != nil {
+			stopOwnedBrain()
+		}
+		return fmt.Errorf("failed to start MiniSkydive Windows companion: %w", err)
+	}
+	return nil
 }
 
 func fileExists(p string) bool {
